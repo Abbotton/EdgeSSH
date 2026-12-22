@@ -1,8 +1,8 @@
 name: Force Update
 
+# Disabled in this fork: sync-upstream.yml handles full upstream sync.
+# Manual-only avoids its --force-with-lease push replacing the sync commit.
 on:
-  schedule:
-    - cron: "17 * * * *"
   workflow_dispatch:
 
 concurrency:
