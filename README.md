@@ -1,5 +1,9 @@
 <div align="center">
 
+<p>
+  <a href="https://trendshift.io/repositories/263663?utm_source=trendshift-badge&amp;utm_medium=badge&amp;utm_campaign=badge-trendshift-263663" target="_blank" rel="noopener noreferrer"><img src="https://trendshift.io/api/badge/trendshift/repositories/263663/daily?language=TypeScript" alt="aozorae/EdgeSSH | Trendshift" width="250" height="55"/></a>
+</p>
+
 # EdgeSSH · 开源 WebSSH 工作台
 
 <p><strong>浏览器里的 SSH 终端与 SFTP 文件管理，运行在你自己的 Cloudflare 上。</strong></p>
