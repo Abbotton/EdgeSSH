@@ -44,7 +44,12 @@ export interface SSHConnectionConfig {
   mode?: 'forward' | 'exec' | 'sftp';
   command?: string;
   timeoutMs?: number;
+  jumpHosts?: SSHJumpHost[];
 }
+
+export type SSHJumpHost = Pick<SSHConnectionConfig,
+  'host' | 'port' | 'username' | 'authMethod' | 'password' | 'privateKey' | 'keychainId' | 'keyPassphrase'>
+  & { expectedFingerprint: string };
 
 export interface TerminalSize {
   cols: number;
@@ -125,6 +130,25 @@ function isValidHost(host: string): boolean {
 }
 
 export function parseConnectMessage(value: unknown): SSHConnectionConfig {
+  if (!value || typeof value !== 'object' || !('jumpHosts' in value)) return parseEndpoint(value);
+  const { jumpHosts, ...target } = value;
+  // 限制嵌套加密和缓冲开销，跳板只接受认证参数，不接受工作台模式或递归链。
+  if (!Array.isArray(jumpHosts) || jumpHosts.length > 3) throw new Error('Invalid SSH jump hosts');
+  const config = parseEndpoint(target);
+  config.jumpHosts = jumpHosts.map((hop: unknown) => {
+    if (!hop || typeof hop !== 'object' || Array.isArray(hop)
+      || ['type', 'mode', 'command', 'timeoutMs', 'term', 'cols', 'rows'].some(key => key in hop)) {
+      throw new Error('Invalid SSH jump host');
+    }
+    const { host, port, username, authMethod, password, privateKey, keychainId, keyPassphrase, expectedFingerprint } =
+      parseEndpoint({ type: 'connect', ...hop });
+    if (!expectedFingerprint) throw new Error('SSH jump host fingerprint is required');
+    return { host, port, username, authMethod, password, privateKey, keychainId, keyPassphrase, expectedFingerprint };
+  });
+  return config;
+}
+
+function parseEndpoint(value: unknown): SSHConnectionConfig {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid connect message');
   const raw = value as Record<string, unknown>;
   if (raw.type !== 'connect') throw new Error('The first message must be type "connect"');

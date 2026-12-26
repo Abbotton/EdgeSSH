@@ -1,8 +1,10 @@
 import { connect } from 'cloudflare:sockets';
 import { parseConnectMessage, type Env } from '../types';
-import { assertPublicTarget, toSocketHostname } from './security';
+import { toSocketHostname } from './security';
+import { verifyRoute } from './connection';
 import { createTicket, verifyTicket } from './security';
-import { SSHSession, SSHAuthDefectError } from './session';
+import { SSHSession } from './session';
+import { SSHAuthDefectError } from '../ssh/client';
 import { SSHAuth } from '../ssh/auth';
 import { readKeychainKey } from '../accounts/keychain';
 import { APIError } from '../accounts/http';
@@ -210,15 +212,15 @@ export class SSHSessionDO implements DurableObject {
       this.pendingConnections.set(ws, pending);
       ws.serializeAttachment({ role: 'main', phase: 'connecting' } satisfies MainAttachment);
       this.clearDeadline(ws);
-      if (config.port === 25) throw new Error('Cloudflare Workers cannot connect to outbound TCP port 25');
-      if (config.keychainId) {
+      for (const host of [...(config.jumpHosts ?? []), config]) {
+        if (!host.keychainId) continue;
         const accountId = await this.state.storage.get<string>('account-id');
         // 使用票据绑定的工作区取密钥，浏览器只发送引用，不能指定其他账户。
         try {
-          const entry = await readKeychainKey(this.env, accountId!, config.keychainId);
-          config.privateKey = entry.privateKey;
+          const entry = await readKeychainKey(this.env, accountId!, host.keychainId);
+          host.privateKey = entry.privateKey;
           // 密钥链里存的口令作为缺省值，连接消息里显式带的口令优先。
-          if (!config.keyPassphrase && entry.passphrase) config.keyPassphrase = entry.passphrase;
+          if (!host.keyPassphrase && entry.passphrase) host.keyPassphrase = entry.passphrase;
         }
         catch (error) {
           if (error instanceof APIError && error.status === 404) throw new SSHAuthDefectError('密钥不存在，请重新选择密钥链。');
@@ -226,20 +228,20 @@ export class SSHSessionDO implements DurableObject {
         }
         this.assertConnectionActive(ws, pending);
       }
-      const verifiedAddresses = await assertPublicTarget(config.host);
+      const { first, addresses, jumps } = await verifyRoute(config);
       this.assertConnectionActive(ws, pending);
       ws.send(JSON.stringify({
         type: 'status',
         event: 'tcp_connecting',
-        message: `Connecting to ${toSocketHostname(config.host)}:${config.port}`,
+        message: `Connecting to ${toSocketHostname(first.host)}:${first.port}`,
       }));
 
       // Connect to the exact address that passed SSRF validation. Keeping the
       // original hostname only for host-key pinning prevents DNS rebinding.
-      const socket = await this.openVerifiedAddress(verifiedAddresses, config.port, pending);
+      const socket = await this.openVerifiedAddress(addresses, first.port, pending);
       this.assertConnectionActive(ws, pending, socket);
 
-      const ssh = new SSHSession(ws, socket, config);
+      const ssh = new SSHSession(ws, socket, config, jumps);
       const token = this.sftpTokenByMainWebSocket.get(ws);
       const sftpAttach = token ? this.sftpAttachTokens.get(token) : undefined;
       if (sftpAttach) {
@@ -255,8 +257,12 @@ export class SSHSessionDO implements DurableObject {
       this.sessions.set(ws, ssh);
       this.pendingConnections.delete(ws);
       pending.socket = undefined;
-      ws.serializeAttachment({ role: 'main', phase: 'connected' } satisfies MainAttachment);
-      await ssh.start();
+      // 先交还消息处理权，认证期间仍要接收指纹决定。失败已由会话分级上报。
+      void ssh.start().then(() => {
+        if (this.sessions.get(ws) === ssh && ws.readyState === WebSocket.OPEN) {
+          ws.serializeAttachment({ role: 'main', phase: 'connected' } satisfies MainAttachment);
+        }
+      }).catch(() => this.cleanup(ws));
     } catch (error) {
       this.reject(ws, error instanceof Error ? error.message : String(error), !(error instanceof SSHAuthDefectError));
     }

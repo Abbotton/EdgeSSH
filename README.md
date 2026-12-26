@@ -554,11 +554,13 @@ Random Encryption Key
 | HTTP Port Forward | ✅ |
 | Multiple Admins | ❌ |
 | SCP | ❌ |
-| ProxyJump | ❌ |
+| SSH 跳板 | 后端支持最多 3 跳，网页与 CLI 暂无配置入口 |
 | SSH Agent | ❌ |
 | Encrypted Private Keys | 暂不支持 |
 
 单一管理员工作区,最多可以保存 **200 台主机**。
+
+WebSocket 的 `connect` 首帧可选填 `jumpHosts` 数组，按从入口到目标的顺序排列。每一项提供 `host`、`port`、`username`、`authMethod`、对应凭据和预先核实的 `expectedFingerprint`（SHA256）。省略数组时直连。所有主机都须通过公网地址校验，跳板须允许 `direct-tcpip`。跳板指纹不符时立即停止，只有最终目标会触发交互式指纹确认和 `ready`。
 
 SFTP 单文件上传上限为 **2 GiB**（网页与 CLI 均按 64 KiB 分块、最多 512 KiB 在途），下载上限仍为 **64 MiB**。上传不支持断点续传；大文件传输期间请保持连接。
 
