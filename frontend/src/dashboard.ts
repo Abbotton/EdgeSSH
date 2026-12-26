@@ -23,7 +23,14 @@ interface DashboardActions {
 }
 
 const paletteKey = 'workers-webssh.dashboardPalette';
-const palettes = ['mint', 'orange', 'blue', 'white'] as const;
+// 各配色对应的视觉色标定义在 dashboard.css 中，保持颜色变量单一来源。
+const palettes = [
+  { id: 'mint', label: '薄荷黑' },
+  { id: 'orange', label: '炭黑橙' },
+  { id: 'blue', label: '深海蓝' },
+  { id: 'white', label: '浅白橙' },
+] as const;
+type PaletteId = (typeof palettes)[number]['id'];
 
 const icons = {
   home: '<path d="m3 10 9-7 9 7v10H3Z"/><path d="M9 20v-7h6v7"/>',
@@ -50,6 +57,7 @@ export class Dashboard {
   private get paused(): boolean { return this.rotation === 'paused'; }
   private authenticated = false;
   private returnFocus?: HTMLElement;
+  private closePaletteMenu?: () => void;
   private readonly dialog: HTMLDialogElement;
   private readonly form: HTMLFormElement;
   private readonly forwarding = new ForwardPage();
@@ -63,9 +71,14 @@ export class Dashboard {
         <label class="home-search">${icon('search')}<input id="host-search" type="search" placeholder="搜索主机、分组或 IP 地址" aria-label="搜索主机"><kbd>Ctrl K</kbd></label>
         <button class="home-button primary header-add" data-add>＋ 新建主机</button>
         <div class="home-account">
-          <button id="dashboard-theme" type="button" aria-label="切换首页配色">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>
-          </button>
+          <div class="palette-picker">
+            <button id="dashboard-theme" type="button" aria-label="切换首页配色" aria-haspopup="menu" aria-expanded="false" aria-controls="dashboard-theme-menu">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>
+            </button>
+            <div id="dashboard-theme-menu" class="palette-menu" role="menu" aria-label="选择首页配色" hidden>
+              ${palettes.map(({ id, label }) => `<button type="button" class="palette-option" role="menuitemradio" aria-checked="false" data-palette="${id}"><span class="palette-swatch" aria-hidden="true"></span><span class="palette-name">${label}</span><svg class="palette-check" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5 9.5 17 19 7.5" /></svg></button>`).join('')}
+            </div>
+          </div>
           <span class="account-avatar">A</span><span id="account-label">验证身份中</span><a id="account-action" href="/auth/login" title="管理员登录">登录</a></div>
       </header>
       <div class="home-layout">
@@ -234,22 +247,87 @@ export class Dashboard {
 
   private setupPalette(): void {
     // 首次进入时匹配终端明暗，用户主动选择过首页配色后则各自独立。
-    let index = document.documentElement.dataset.theme === 'light' ? palettes.indexOf('white') : 0;
+    let current: PaletteId = document.documentElement.dataset.theme === 'light' ? 'white' : 'mint';
     try {
       const saved = localStorage.getItem(paletteKey);
-      const savedIndex = palettes.findIndex(value => value === saved);
-      if (savedIndex >= 0) index = savedIndex;
+      const matched = palettes.find(item => item.id === saved);
+      if (matched) current = matched.id;
     } catch { /* 禁用存储时沿用终端明暗。 */ }
 
-    const apply = () => {
-      document.body.dataset.dashboardPalette = palettes[index];
+    const picker = this.get('.palette-picker');
+    const trigger = this.get<HTMLButtonElement>('#dashboard-theme');
+    const menu = this.get('#dashboard-theme-menu');
+    const options = Array.from(menu.querySelectorAll<HTMLButtonElement>('.palette-option'));
+
+    const apply = (next: PaletteId) => {
+      current = next;
+      document.body.dataset.dashboardPalette = current;
+      for (const option of options) {
+        option.setAttribute('aria-checked', String(option.dataset.palette === current));
+      }
       this.globe?.refreshColors();
     };
-    apply();
-    this.get('#dashboard-theme').addEventListener('click', () => {
-      index = (index + 1) % palettes.length;
-      apply();
-      try { localStorage.setItem(paletteKey, palettes[index]); } catch { /* 无法持久化时仍保留本页配色。 */ }
+    const close = (restoreFocus = false) => {
+      if (menu.hidden) return;
+      menu.hidden = true;
+      trigger.setAttribute('aria-expanded', 'false');
+      if (restoreFocus) trigger.focus();
+    };
+    const open = (focusTarget?: HTMLButtonElement) => {
+      menu.hidden = false;
+      trigger.setAttribute('aria-expanded', 'true');
+      if (focusTarget) focusTarget.focus();
+    };
+    const activeOption = () => options.find(option => option.dataset.palette === current) ?? options[0];
+
+    this.closePaletteMenu = () => close();
+    apply(current);
+
+    trigger.addEventListener('click', (event) => {
+      if (!menu.hidden) { close(); return; }
+      // 键盘触发（detail === 0）时自动聚焦当前配色项，便于继续用方向键切换。
+      open(event.detail === 0 ? activeOption() : undefined);
+    });
+    menu.addEventListener('click', (event) => {
+      const option = (event.target as Element).closest<HTMLButtonElement>('.palette-option');
+      const next = option?.dataset.palette as PaletteId | undefined;
+      if (!next) return;
+      apply(next);
+      try { localStorage.setItem(paletteKey, next); } catch { /* 无法持久化时仍保留本页配色。 */ }
+      close(true);
+    });
+    // 统一在容器层处理菜单键盘事件，避免触发按钮与容器重复消费同一次按键。
+    picker.addEventListener('keydown', (event) => {
+      if (menu.hidden) {
+        if (event.target === trigger && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+          event.preventDefault();
+          open(event.key === 'ArrowUp' ? options[options.length - 1] : activeOption());
+        }
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close(true);
+        return;
+      }
+      if (event.key === 'Tab') { close(); return; }
+      const focusedIndex = options.indexOf(document.activeElement as HTMLButtonElement);
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const delta = event.key === 'ArrowDown' ? 1 : -1;
+        const base = focusedIndex >= 0 ? focusedIndex : options.indexOf(activeOption());
+        options[(base + delta + options.length) % options.length].focus();
+      } else if (focusedIndex >= 0 && event.key === 'Home') {
+        event.preventDefault();
+        options[0].focus();
+      } else if (focusedIndex >= 0 && event.key === 'End') {
+        event.preventDefault();
+        options[options.length - 1].focus();
+      }
+    });
+    // 点击选择器外部时收起菜单，避免遮挡页面内容。
+    document.addEventListener('pointerdown', (event) => {
+      if (!menu.hidden && !picker.contains(event.target as Node)) close();
     });
   }
 
@@ -316,6 +394,7 @@ export class Dashboard {
   }
 
   openWorkspace(): void {
+    this.closePaletteMenu?.();
     this.agentCli.hide();
     this.actions.keychain.hide();
     this.forwarding.hide();
