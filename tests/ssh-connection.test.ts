@@ -17,7 +17,8 @@ const { verifyRoute, SSHClient, SSHChannelStream } = await import(
 const target = { type: 'connect', host: '1.1.1.1', port: 22, username: 'target', authMethod: 'password', password: 'test' };
 const hop = { host: '8.8.8.8', port: 2222, username: 'hop', authMethod: 'password', password: 'hop-test', expectedFingerprint: 'SHA256:' + 'A'.repeat(43) };
 
-test('跳板按声明顺序固定下一跳地址，逐跳执行公网和端口限制', async () => {
+test('直连及跳板限公网，内网目标仅交给最后一跳解析，全链禁用 25 端口', async t => {
+  const dns = t.mock.method(globalThis, 'fetch', async () => { throw new Error('DNS leak'); });
   const middle = { ...hop, host: '9.9.9.9' };
   const config = parseConnectMessage({ ...target, jumpHosts: [hop, middle] });
   const route = await verifyRoute(config);
@@ -26,8 +27,19 @@ test('跳板按声明顺序固定下一跳地址，逐跳执行公网和端口�
   assert.deepEqual(route.jumps.map((j: any) => j.nextAddress), [middle.host, target.host]);
   for (const invalid of [{ host: '127.0.0.1' }, { host: '::1' }, { port: 25 }]) {
     await assert.rejects(verifyRoute(parseConnectMessage({ ...target, jumpHosts: [hop, { ...middle, ...invalid }] })));
-    await assert.rejects(verifyRoute(parseConnectMessage({ ...target, ...invalid, jumpHosts: [hop] })));
+    await assert.rejects(verifyRoute(parseConnectMessage({ ...target, ...invalid })));
   }
+  await assert.rejects(verifyRoute(parseConnectMessage({ ...target, port: 25, jumpHosts: [hop] })));
+  for (const host of ['10.1.2.3', '192.168.1.10', 'fd00::1', 'db.corp.internal', 'git']) {
+    const nested = await verifyRoute(parseConnectMessage({ ...target, host, jumpHosts: [hop] }));
+    assert.equal(nested.jumps[0].nextAddress, host);
+  }
+  assert.equal(dns.mock.callCount(), 0);
+  const jumpHostId = crypto.randomUUID();
+  await assert.rejects(verifyRoute(parseConnectMessage({ ...target, jumpHostId })), /unavailable/);
+  assert.throws(() => parseConnectMessage({ ...target, jumpHostId, jumpHosts: [hop] }));
+  assert.throws(() => parseConnectMessage({ ...target, jumpHostId: 'bad' }));
+  assert.throws(() => parseConnectMessage({ ...target, jumpFingerprint: hop.expectedFingerprint }));
 });
 
 test('跳板必须预设指纹，拒绝嵌套配置、额外工作台选项和超长链', () => {

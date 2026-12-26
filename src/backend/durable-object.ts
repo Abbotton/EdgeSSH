@@ -7,6 +7,7 @@ import { SSHSession } from './session';
 import { SSHAuthDefectError } from '../ssh/client';
 import { SSHAuth } from '../ssh/auth';
 import { readKeychainKey } from '../accounts/keychain';
+import { readJumpHost } from '../accounts/hosts';
 import { APIError } from '../accounts/http';
 import { ForwardingState } from '../forwarding/state';
 import { FORWARD_RETENTION_MS, previewError } from '../forwarding/security';
@@ -212,6 +213,19 @@ export class SSHSessionDO implements DurableObject {
       this.pendingConnections.set(ws, pending);
       ws.serializeAttachment({ role: 'main', phase: 'connecting' } satisfies MainAttachment);
       this.clearDeadline(ws);
+      if (config.jumpHostId) {
+        const accountId = await this.state.storage.get<string>('account-id');
+        try {
+          const jump = await readJumpHost(this.env, accountId!, config.jumpHostId);
+          if (config.jumpFingerprint && config.jumpFingerprint !== jump.expectedFingerprint) {
+            throw new APIError('跳板机指纹已更改，请核对后再连接。');
+          }
+          config.jumpHosts = [jump];
+        } catch (error) {
+          throw new SSHAuthDefectError(error instanceof APIError ? error.message : '跳板机读取失败，请稍后重试。');
+        }
+        this.assertConnectionActive(ws, pending);
+      }
       for (const host of [...(config.jumpHosts ?? []), config]) {
         if (!host.keychainId) continue;
         const accountId = await this.state.storage.get<string>('account-id');

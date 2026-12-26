@@ -9,6 +9,7 @@ import { AgentCliPage } from './agent-cli-page';
 import { countryFlag } from './flags';
 import { systemIcon } from './os-icons';
 import { testConnection } from './connection-test';
+import { fillJumpHosts, jumpName } from './jump-host';
 import './dashboard.css';
 
 interface DashboardActions {
@@ -111,6 +112,7 @@ export class Dashboard {
             <label class="wide">主机地址<input name="host" maxlength="253" placeholder="IP 地址或域名" required spellcheck="false"></label>
             <label>SSH 用户名<input name="username" value="root" maxlength="128" required spellcheck="false"></label>
             <label>端口<input name="port" type="number" min="1" max="65535" value="22" required></label>
+            <label class="wide">跳板机（ProxyJump）<select name="jumpHostId"></select></label>
             <label class="wide">认证方式<select name="authMethod"><option value="password">密码</option><option value="publickey">上传 / 填写私钥</option><option value="keychain">密钥链</option></select></label>
             <label class="wide" id="cloud-password-field">密码<input name="password" type="password" maxlength="4096" autocomplete="new-password"><small class="credential-help">密码会由 Worker 加密后保存。</small></label>
             <label class="wide" id="cloud-key-field" hidden>私钥<textarea name="privateKey" rows="5" maxlength="65536" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----" spellcheck="false"></textarea><small class="credential-help">OpenSSH 新格式私钥；若设了口令，请在下方填写。</small></label>
@@ -172,6 +174,10 @@ export class Dashboard {
       this.openWorkspace(); this.actions.quickConnect();
     });
     this.field('authMethod').addEventListener('change', () => this.updateCredentialFields());
+    this.field('jumpHostId').addEventListener('change', () => {
+      this.field('fingerprint').value = '';
+      this.updateRouteNotice();
+    });
     this.field('privateKeyFile').addEventListener('change', async () => {
       const input = this.field('privateKeyFile') as HTMLInputElement;
       const file = input.files?.[0]; input.setCustomValidity(''); if (!file) return;
@@ -461,7 +467,11 @@ export class Dashboard {
         copy.append(name, address);
         const location = document.createElement('span'); location.className = 'host-location';
         const locationText = document.createElement('span'); locationText.className = 'host-location-text';
-        if (host.location) {
+        if (host.jumpHostId) {
+          locationText.textContent = '经 ' + jumpName(this.hosts, host.jumpHostId);
+          location.title = locationText.textContent;
+          location.append(locationText);
+        } else if (host.location) {
           const place = host.location.city || host.location.region || host.location.country;
           locationText.textContent = place;
           location.title = [place, host.location.region, host.location.ip].filter(Boolean).join(' · ');
@@ -475,7 +485,7 @@ export class Dashboard {
         relocate.innerHTML = icon('refresh'); relocate.title = '重新获取公网 IP 与位置';
         relocate.setAttribute('aria-label', `重新获取 ${host.name} 的公网 IP 与位置`);
         relocate.addEventListener('click', () => void this.refreshLocation(host, relocate));
-        location.append(relocate);
+        if (!host.jumpHostId) location.append(relocate);
         const connect = document.createElement('button'); connect.className = 'home-button connect-host'; connect.textContent = '连接'; connect.type = 'button';
         connect.addEventListener('click', () => void this.connectHost(host));
         const edit = document.createElement('button'); edit.className = 'host-row-action'; edit.textContent = '编辑'; edit.type = 'button'; edit.setAttribute('aria-label', `编辑 ${host.name}`);
@@ -527,6 +537,8 @@ export class Dashboard {
       if (host) this.field(name).value = String(host[name]);
     }
     if (host?.keychainId) this.field('authMethod').value = 'keychain';
+    fillJumpHosts(this.field('jumpHostId') as HTMLSelectElement, this.hosts, host?.jumpHostId, host?.id);
+    this.updateRouteNotice();
     fillKeychainSelect(this.field('keychainId') as HTMLSelectElement, this.actions.keychain.keys, host?.keychainId ?? '');
     this.root.querySelectorAll('.credential-help').forEach((node) => { node.textContent = host ? '留空保留已保存的凭据；切换认证方式时需填写新凭据。' : '凭据仅由 Worker 加密后存入 D1。'; });
     const groups = this.get('#host-groups'); groups.replaceChildren();
@@ -538,6 +550,11 @@ export class Dashboard {
   }
 
   private closeEditor(): void { if (!this.busy) this.dialog.close(); }
+  private updateRouteNotice(): void {
+    this.get('.host-form-disclosure').textContent = this.field('jumpHostId').value
+      ? '目标可填写内网 IP 或域名。由跳板机解析，不查询目标的公网位置。'
+      : '直连会查询公网 IP 和位置。要使用跳板，请先直连跳板机并核对、记住指纹。';
+  }
   private updateCredentialFields(): void {
     const method = this.field('authMethod').value;
     this.get('#cloud-password-field').hidden = method !== 'password';
@@ -581,7 +598,7 @@ export class Dashboard {
         ? !password
         : selection === 'keychain' ? keychainId === this.editing.keychainId : !privateKey && !this.editing.keychainId);
       if (this.editing && keepCredential) {
-        const saved = await hostCredentials(this.editing.id);
+        const saved = await hostCredentials(this.editing.id, this.editing.jumpHostId);
         if (selection === 'password') password = saved.password ?? '';
         else {
           if (selection === 'publickey') privateKey = saved.privateKey ?? '';
@@ -591,6 +608,7 @@ export class Dashboard {
       const result = await testConnection({
         host: value('host').trim(), port: Number(value('port')), username: value('username').trim(),
         authMethod: method, fingerprint: value('fingerprint').trim(),
+        jumpHostId: value('jumpHostId') || undefined,
         ...(method === 'password' ? { password } : keychainId ? { keychainId } : { privateKey }),
         ...(method === 'publickey' && keyPassphrase ? { keyPassphrase } : {}),
       });
@@ -611,6 +629,7 @@ export class Dashboard {
     const button = this.get<HTMLButtonElement>('#save-cloud-host'); button.disabled = true; button.textContent = '加密保存中…';
     const value = (name: string) => this.field(name).value;
     const input: HostInput = {
+      jumpHostId: value('jumpHostId'),
       name: value('name'), group: value('group'), host: value('host').trim(), port: Number(value('port')),
       username: value('username').trim(), authMethod: value('authMethod') === 'password' ? 'password' : 'publickey',
       fingerprint: value('fingerprint').trim(), initialCommand: value('initialCommand'), termType: value('termType'), encoding: value('encoding'),

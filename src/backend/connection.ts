@@ -8,13 +8,14 @@ export interface JumpHop {
   nextAddress: string;
 }
 
-/** 在发出任何凭据前校验整条链。跳板只收到已校验的 IP，不能再次解析域名。 */
+/** 直连和公网跳板仍固定已验证的 IP。目标域名只交给最后一台跳板，避免泄露内网 DNS。 */
 export async function verifyRoute(target: SSHConnectionConfig) {
   const hosts = target.jumpHosts ?? [];
+  if (target.jumpHostId && !hosts.length) throw new Error('SSH jump host is unavailable');
   const route = [...hosts, target];
   if (route.some(host => host.port === 25)) throw new Error('Cloudflare Workers cannot connect to outbound TCP port 25');
-  const addresses = await Promise.all(route.map(host => assertPublicTarget(host.host)));
-  const jumps = hosts.map((config, i) => ({ config, nextAddress: addresses[i + 1][0] }));
+  const addresses = await Promise.all((hosts.length ? hosts : [target]).map(host => assertPublicTarget(host.host)));
+  const jumps = hosts.map((config, i) => ({ config, nextAddress: addresses[i + 1]?.[0] ?? target.host }));
   return { first: route[0], addresses: addresses[0], jumps };
 }
 
